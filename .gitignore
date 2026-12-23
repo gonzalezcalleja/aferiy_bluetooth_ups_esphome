@@ -8,3 +8,10 @@
 !/components/aferiy_nut/__init__.py
 !/components/aferiy_nut/aferiy_nut.h
 !/components/aferiy_nut/server.h
+!/prepare.py
+!/p180.patch
+!/extras-wt32.yaml
+!/extensions/
+!/extensions/ble_health.h
+!/extensions/h27_limit.h
+!/extensions/rack_modes.h

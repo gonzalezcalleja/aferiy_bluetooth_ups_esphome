@@ -1,0 +1,54 @@
+# Paquete opcional para WT32-ETH01. Revisar pines antes de conectar.
+network:
+  priority: [ethernet, wifi]
+
+ethernet:
+  type: LAN8720
+  mdc_pin: GPIO23
+  mdio_pin: GPIO18
+  clk:
+    pin: GPIO0
+    mode: CLK_EXT_IN
+  phy_addr: 1
+  power_pin: GPIO16
+
+text_sensor:
+  - platform: ethernet_info
+    ip_address:
+      name: Dirección IP Ethernet
+
+one_wire:
+  - platform: gpio
+    pin: GPIO14
+    id: temperature_bus
+
+sensor:
+  - platform: dallas_temp
+    one_wire_id: temperature_bus
+    id: probe_a
+    name: Temperatura A
+    address: !secret probe_a_address
+    update_interval: never
+  - platform: dallas_temp
+    one_wire_id: temperature_bus
+    id: probe_b
+    name: Temperatura B
+    address: !secret probe_b_address
+    update_interval: never
+
+interval:
+  - interval: 15s
+    then:
+      - component.update: probe_a
+      - delay: 10s
+      - component.update: probe_b
+
+light:
+  - platform: esp32_rmt_led_strip
+    name: Barra LED
+    pin: GPIO33
+    num_leds: 10
+    chipset: WS2812
+    channel_colors: GRB
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0s

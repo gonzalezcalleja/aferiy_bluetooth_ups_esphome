@@ -1,4 +1,7 @@
 # Ejemplo para un ESP32 con Bluetooth LE y Wi-Fi.
+# Para el paquete opcional cambia también la placa a wt32-eth01.
+# packages:
+#   extra: !include extras-wt32.yaml
 esphome:
   name: aferiy-ups
   min_version: 2026.12.2
@@ -11,6 +14,7 @@ esp32:
 logger:
 
 wifi:
+  power_save_mode: none
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   reboot_timeout: 0s
@@ -26,15 +30,9 @@ ota:
 
 external_components:
   - source:
-      type: git
-      url: https://github.com/ulope/esphome-p180
-      ref: 2950cc7b33b149a21e6e97f937ac03e5bd9950d5
-    components: [p180]
-    refresh: never
-  - source:
       type: local
       path: components
-    components: [aferiy_nut]
+    components: [p180, aferiy_nut]
 
 esp32_ble_tracker:
 
@@ -77,6 +75,10 @@ sensor:
     remaining_time:
       id: runtime_min
       name: "Autonomía"
+    time_to_full:
+      name: "Tiempo hasta carga completa"
+    battery_discharge_power:
+      name: "Potencia de descarga"
     charging_power:
       id: charge_w
       name: "Potencia de carga"
@@ -95,12 +97,146 @@ sensor:
     ac_out_frequency:
       id: output_hz
       name: "Frecuencia de salida"
+    ac_power:
+      name: "Potencia AC"
+    usb_output_power:
+      name: "Potencia USB"
+    discharge_limit:
+      name: "Límite de descarga"
+    ac_charge_limit:
+      id: p180_ac_limit_readback
+      name: "Límite de carga AC"
+    ac_standby_time:
+      name: "Espera por inactividad AC"
+      entity_category: diagnostic
+    device_shutdown_time:
+      name: "Temporizador de apagado general"
+      entity_category: diagnostic
+    silent_charge_current:
+      name: "Intensidad de carga silenciosa"
+      entity_category: diagnostic
+    charge_rate_step:
+      name: "Nivel del selector de carga"
+      entity_category: diagnostic
+    ac_firmware_version:
+      name: "Firmware AC"
+      entity_category: diagnostic
+    bms_firmware_version:
+      name: "Firmware BMS"
+      entity_category: diagnostic
+    pv_firmware_version:
+      name: "Firmware solar"
+      entity_category: diagnostic
+    panel_firmware_version:
+      name: "Firmware del panel"
+      entity_category: diagnostic
+    dc_standby_time:
+      name: "Espera por inactividad DC"
+      entity_category: diagnostic
+    usb_standby_time:
+      name: "Espera por inactividad USB"
+      entity_category: diagnostic
+    screen_timeout:
+      name: "Tiempo de apagado de pantalla"
+      entity_category: diagnostic
+    # No sumar ambos registros ni usarlos en Energía hasta contrastarlos.
+    raw_registers:
+      - register: 66
+        name: "Energía AC experimental R66"
+        entity_category: diagnostic
+        scale: 10
+        unit_of_measurement: Wh
+        state_class: ''
+      - register: 67
+        name: "Energía AC experimental R67"
+        entity_category: diagnostic
+        scale: 10
+        unit_of_measurement: Wh
+        state_class: ''
+      # Perfil V1. Diagnósticos experimentales sin estadísticas ni uso en NUT.
+      - register: 70
+        unit_of_measurement: min
+        name: "Experimental Espera de carga R70"
+        entity_category: diagnostic
+        state_class: ''
+      - register: 21
+        source: holding
+        name: "Experimental Referencia de corriente H21 en bruto"
+        entity_category: diagnostic
+        state_class: ''
+      - register: 31
+        source: holding
+        name: "Experimental Umbrales ECO H31 en bruto"
+        entity_category: diagnostic
+        state_class: ''
+  - platform: template
+    name: "BLE Edad del último estado"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(station).health.age(millis());
+    unit_of_measurement: s
+  - platform: template
+    name: "BLE Consultas consecutivas sin respuesta"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(station).health.missed;
+  - platform: template
+    name: "BLE Errores CRC"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(station).health.crc_errors;
+  - platform: template
+    name: "BLE Tramas incompletas"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(station).health.incomplete;
+  - platform: template
+    name: "BLE Reconexiones"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(station).health.reconnects;
+  - platform: template
+    name: "BLE Latencia estimada"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(station).health.timed ? id(station).health.latency : NAN;
+    unit_of_measurement: ms
+  - platform: uptime
+    name: Tiempo de funcionamiento
+    entity_category: diagnostic
+
   - platform: template
     name: "NUT Sesiones autenticadas"
     entity_category: diagnostic
     accuracy_decimals: 0
     update_interval: 10s
     lambda: return id(nut_server).sessions();
+
+  - platform: template
+    name: "NUT Última lectura del monitor"
+    entity_category: diagnostic
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: return id(nut_server).read_age("monitor");
+  - platform: template
+    name: "NUT Inicios de sesión rechazados del monitor"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: return id(nut_server).denied_logins("monitor");
 
 binary_sensor:
   - platform: p180
@@ -114,6 +250,42 @@ binary_sensor:
     ac_output:
       id: ac_enabled
       name: "Salida AC"
+    dc_output:
+      name: "Salida DC"
+    usb_output:
+      name: "Salida USB"
+    light:
+      name: "Linterna"
+    silent_charging:
+      name: "Carga silenciosa"
+      entity_category: diagnostic
+    dc_input_type:
+      name: "Entrada en modo DC"
+      entity_category: diagnostic
+    # Hipótesis de la app V1. Un bit a cero también puede indicar falta de soporte.
+    raw_bits:
+      - register: 53
+        bitmask: 0x0020
+        name: "Experimental Presencia AC R53 bit 5"
+        entity_category: diagnostic
+      - register: 53
+        bitmask: 0x0040
+        name: "Experimental Carga AC R53 bit 6"
+        entity_category: diagnostic
+      - register: 75
+        bitmask: 0x0080
+        name: "Experimental Sonido de teclas R75 bit 7"
+        entity_category: diagnostic
+      - register: 75
+        bitmask: 0x2000
+        name: "Experimental Modo ECO R75 bit 13"
+        entity_category: diagnostic
+  - platform: template
+    name: "Telemetría BLE vigente"
+    entity_category: diagnostic
+    device_class: connectivity
+    lambda: return id(station).health.fresh;
+
   - platform: template
     name: "NUT Telemetría no válida"
     entity_category: diagnostic
@@ -137,8 +309,28 @@ binary_sensor:
     entity_category: diagnostic
     lambda: return id(nut_server).telemetry.enable_lb && id(nut_server).telemetry.confirmed();
 
-# Valores ilustrativos. Adáptalos a la autonomía y a los tiempos de parada.
+  - platform: template
+    name: "NUT Lectura reciente del monitor"
+    entity_category: diagnostic
+    lambda: return id(nut_server).active("monitor");
+
+# H27. Seleccionar nunca escribe. Solo confirmar durante la ventana activa.
 number:
+  - platform: template
+    name: "Límite de carga AC propuesto"
+    id: p180_limit_preview
+    entity_category: config
+    min_value: 60
+    max_value: 100
+    step: 1
+    unit_of_measurement: "%"
+    mode: box
+    update_interval: 1s
+    lambda: return id(station).limit_selected();
+    set_action:
+      - lambda: id(station).limit_stage(x);
+
+# Valores ilustrativos. Adáptalos a la autonomía y a los tiempos de parada.
   - platform: template
     id: low_percent
     name: "Carga crítica"
@@ -175,6 +367,61 @@ number:
     optimistic: true
     restore_value: true
     initial_value: 30
+
+select:
+  - platform: template
+    name: "Propuesta de carga silenciosa"
+    entity_category: config
+    options: ["Sin cambios", "Activar", "Desactivar"]
+    update_interval: 1s
+    lambda: return id(station).mode_selection(false);
+    set_action:
+      - lambda: |-
+          id(station).mode_stage(false, x == "Activar" ? 1 : (x == "Desactivar" ? 2 : 0));
+  - platform: template
+    name: "Propuesta de modo ECO"
+    entity_category: config
+    options: ["Sin cambios", "Activar", "Desactivar"]
+    update_interval: 1s
+    lambda: return id(station).mode_selection(true);
+    set_action:
+      - lambda: |-
+          id(station).mode_stage(true, x == "Activar" ? 1 : (x == "Desactivar" ? 2 : 0));
+
+button:
+  - platform: template
+    name: "Confirmar carga silenciosa"
+    entity_category: config
+    on_press:
+      - lambda: id(station).mode_confirm(false);
+  - platform: template
+    name: "Confirmar modo ECO"
+    entity_category: config
+    on_press:
+      - lambda: id(station).mode_confirm(true);
+  - platform: template
+    name: "Confirmar límite de carga AC"
+    entity_category: config
+    icon: mdi:check-circle-outline
+    on_press:
+      - lambda: id(station).limit_confirm();
+
+text_sensor:
+  - platform: template
+    name: "Resultado de carga silenciosa y ECO"
+    entity_category: diagnostic
+    update_interval: 1s
+    lambda: return id(station).mode_status();
+  - platform: template
+    name: "Resultado del límite de carga AC"
+    entity_category: diagnostic
+    update_interval: 1s
+    lambda: return id(station).limit_status();
+  - platform: p180
+    p180_id: station
+    light_mode:
+      name: "Modo de linterna"
+      entity_category: diagnostic
 
 interval:
   - interval: 1s

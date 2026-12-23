@@ -1,35 +1,66 @@
-# AFERIY P180 · Bluetooth y NUT con ESPHome
+# AFERIY P180 · Bluetooth, Home Assistant y NUT con ESPHome
 
-Un ESP32 lee la AFERIY P180 por Bluetooth LE mediante [esphome-p180](https://github.com/ulope/esphome-p180) y publica sus mediciones en la red local. El componente `aferiy_nut` ofrece un subconjunto de [Network UPS Tools](https://networkupstools.org/) para consultas y monitores secundarios. Funciona de forma autónoma tras configurar el ESP32.
+Un ESP32 conecta una AFERIY P180 de 1800 W y 230 V a la red local. Home Assistant muestra la telemetría y permite confirmar ajustes. El ESP32 también responde directamente a los clientes de [Network UPS Tools](https://networkupstools.org/) aunque Home Assistant esté apagado.
 
-El ejemplo está pensado para la **P180 de 1800 W y 230 V**. Comprueba que la salida AC esté activa. El cálculo de carga usa 1800 W como potencia nominal y la validación admite una salida de 180 a 265 V y de 45 a 65 Hz.
+```mermaid
+flowchart LR
+    B["AFERIY P180"] <-->|Bluetooth LE| E["ESP32 con ESPHome"]
+    E <-->|API nativa cifrada| H["Home Assistant"]
+    E <-->|NUT · TCP 3493| U["upsmon · clientes secundarios"]
+```
 
-## Configuración
+Las flechas representan comunicaciones. Para mantener la monitorización durante un corte, alimenta también el ESP32 y los equipos de red desde el SAI.
 
-1. Descarga el repositorio y conserva `aferiy.yaml` junto a la carpeta `components/`. Usa ESPHome 2026.12.2 y adapta `esp32.board` a tu placa con BLE y Wi-Fi.
-2. Crea un archivo privado `secrets.yaml` junto al ejemplo. Sustituye todos los marcadores. La MAC es la de la estación Bluetooth y la IPv4 es la del equipo que consultará el SAI.
-3. Genera la clave de la API con `openssl rand -base64 32`. Para cada contraseña de OTA y NUT ejecuta por separado `openssl rand -hex 24`.
+## Preparación
+
+Necesitas Python 3, Git y ESPHome 2026.12.2. El ejemplo usa un ESP32 con BLE y Wi-Fi, ESP-IDF y la placa `esp32dev`. Adapta la placa y revisa los pines antes de instalar.
+
+```sh
+git clone https://github.com/gonzalezcalleja/aferiy_bluetooth_ups_esphome.git
+cd aferiy_bluetooth_ups_esphome
+python3 prepare.py
+```
+
+El script descarga [esphome-p180 de ulope](https://github.com/ulope/esphome-p180/tree/2950cc7b33b149a21e6e97f937ac03e5bd9950d5) en una revisión fija, aplica [el parche BLE](p180.patch) e incorpora las [extensiones](extensions/). Si ya existe una versión diferente de `components/p180`, guarda esa carpeta fuera del proyecto y vuelve a ejecutar el script. Repite la preparación al actualizar el repositorio.
+
+Crea un archivo privado `secrets.yaml` junto a [aferiy.yaml](aferiy.yaml). Sustituye todos los marcadores. Usa la MAC BLE de la estación y la IPv4 de origen del cliente NUT.
 
 ```yaml
-wifi_ssid: "<nombre de la red>"
-wifi_password: "<contraseña de la red>"
+wifi_ssid: "<red Wi-Fi>"
+wifi_password: "<contraseña Wi-Fi>"
 battery_mac: "<MAC Bluetooth de la estación>"
 api_key: "<clave de la API en Base64>"
 ota_password: "<contraseña OTA>"
-nut_client_ip: "<IPv4 de origen del cliente>"
+nut_client_ip: "<IPv4 del cliente NUT>"
 nut_client_password: "<contraseña NUT>"
 ```
 
-Valida, compila e instala desde ESPHome Builder o con la CLI. Para la primera instalación conecta la placa por USB.
+Genera la clave de la API con `openssl rand -base64 32`. Para OTA y NUT genera dos contraseñas distintas ejecutando `openssl rand -hex 24` dos veces.
 
-```sh
-esphome config aferiy.yaml
-esphome run aferiy.yaml
-```
+- **ESPHome Builder**. Copia `aferiy.yaml` y la carpeta `components/` ya preparada al directorio de configuraciones. Añade las claves a los secretos existentes. Valida e instala por USB la primera vez.
+- **CLI**. Ejecuta `esphome config aferiy.yaml`, después `esphome compile aferiy.yaml` y finalmente `esphome upload aferiy.yaml`.
 
-## Consulta y clientes
+### Ethernet, temperaturas y LED opcionales
 
-Desde la IPv4 autorizada, sustituye `IP_DEL_ESP` por la dirección del ESP32.
+Para una WT32-ETH01 cambia la placa a `wt32-eth01`, descomenta el bloque `packages` y copia [extras-wt32.yaml](extras-wt32.yaml). El paquete prioriza Ethernet sobre Wi-Fi, alterna dos sondas Dallas en GPIO14 y configura una barra WS2812 de diez LED en GPIO33, apagada al arrancar. Define `probe_a_address` y `probe_b_address` en los secretos con las direcciones 1-Wire en hexadecimal. Si solo quieres Ethernet, conserva en el paquete los bloques `network`, `ethernet` y `text_sensor`.
+
+## Home Assistant
+
+Añade el nodo mediante la integración **ESPHome** con la clave de la API. El estado se consulta cada 5 segundos y los ajustes cada minuto. Tras arrancar, espera la primera lectura de los ajustes. Hay sensores de carga, autonomía, potencia, tensión, frecuencia, salidas, firmware y calidad BLE. Los registros experimentales dependen del modelo y del firmware.
+
+| Ajuste | Cómo se aplica | Comprobación |
+| --- | --- | --- |
+| Límite de carga AC | Propón un entero del 60 al 100 % y pulsa **Confirmar límite de carga AC** | Lectura de H27 en décimas de porcentaje |
+| Carga silenciosa | Selecciona **Activar** o **Desactivar** y pulsa **Confirmar carga silenciosa** | R75, bit 6 |
+| Modo ECO experimental | Selecciona la propuesta y pulsa **Confirmar modo ECO** | R75, bit 13 |
+
+Confirma un solo cambio en 60 segundos. La selección por sí sola no escribe. El componente relee el estado antes de enviar, verifica el resultado después y no repite la escritura automáticamente. Consulta el sensor de resultado y el valor real. El límite de carga AC es independiente del umbral de batería baja de NUT.
+
+**Precaución con cargas críticas.** Los dos modos comparten R75 con la salida AC. El componente exige red y salida válidas, mantiene activo el bit AC y bloquea el apagado remoto y los cambios de otros bits. Estas comprobaciones protegen el comando. La continuidad de la alimentación depende del inversor y del firmware. El modo ECO puede consumir la reserva de batería con la red presente. Comprueba la compatibilidad con una carga no crítica antes de utilizar estos controles.
+
+## Clientes NUT y upsmon
+
+El ESP32 publica el SAI `aferiy` en TCP 3493. Autoriza la IP del cliente en `aferiy_nut.clients`. Desde ese equipo sustituye `IP_DEL_ESP` por la dirección del nodo y prueba las lecturas.
 
 ```sh
 upsc aferiy@IP_DEL_ESP:3493
@@ -37,13 +68,22 @@ upsc aferiy@IP_DEL_ESP:3493 ups.status
 upsc aferiy@IP_DEL_ESP:3493 driver.state
 ```
 
-El servidor admite hasta ocho sesiones IPv4. Para añadir clientes, repite una entrada de `aferiy_nut.clients` con su propia IP, usuario único y contraseña de 20 a 64 caracteres alfanuméricos, puntos, guiones o guiones bajos. Para mostrar su conexión, duplica el sensor que llama a `connected_user` y cambia el usuario.
+Ejemplo para [upsmon.conf](https://networkupstools.org/docs/man/upsmon.conf.html) en un cliente secundario. Sustituye la dirección y el marcador por la contraseña NUT configurada.
 
-**Usa una red de confianza.** Las consultas desde IP autorizadas no requieren contraseña. El inicio de sesión de `upsmon` comprueba la IP y las credenciales, que viajan sin TLS. Restringe el puerto TCP 3493 y no lo expongas a Internet.
+```text
+MONITOR aferiy@IP_DEL_ESP:3493 1 monitor CONTRASENA_NUT secondary
+```
 
-## Estado y límites
+El servidor admite hasta ocho sesiones IPv4. Para añadir clientes repite la entrada con IP propia, usuario único y contraseña de 20 a 64 caracteres alfanuméricos, puntos, guiones o guiones bajos. Duplica los diagnósticos por usuario reemplazando `monitor` en nombres y lambdas.
 
-- `OL` indica red eléctrica y `OB` funcionamiento en batería. La autonomía de la estación se publica en segundos durante la descarga.
-- Antes de la primera muestra válida se devuelve `DATA-STALE`. Si se pierde BLE, pasan 20 segundos sin muestras completas o las lecturas son incoherentes, se conserva el último `OL` u `OB`, se retiran las mediciones y `driver.state` pasa a `stale`. Una desconexión prolongada impide detectar el agotamiento real.
-- Los controles de ESPHome ajustan la carga crítica, la autonomía crítica y el tiempo de confirmación. Basta alcanzar uno de los dos umbrales en batería durante el intervalo configurado. Los ajustes guardados prevalecen sobre los valores iniciales.
-- **La señal de batería baja está desactivada** con `enable_low_battery: false`. Si se habilita, se anuncia `LB` al confirmar el umbral. El servidor no admite modo primario, apagado forzado ni control de la estación. Revisa las políticas de tus clientes antes de conectarlos, especialmente [DEADTIME](https://networkupstools.org/docs/man/upsmon.conf.html). Pueden iniciar un apagado por pérdida de comunicación aunque el ESP no emita `LB`.
+- **Sesiones autenticadas** cuenta los clientes que han completado el inicio de sesión. Una consulta con `upsc` puede funcionar con cero sesiones.
+- **Lectura reciente** indica una lectura correcta en los últimos 150 segundos. También se muestran los segundos desde la última lectura y los inicios de sesión rechazados. Las consultas anónimas se atribuyen por IP.
+- **Red de confianza**. Las IP autorizadas pueden consultar sin contraseña. La autenticación de `upsmon` viaja sin TLS. Restringe el puerto 3493 a la red local.
+
+### Cortes y pérdida de Bluetooth
+
+`OL` indica red eléctrica y `OB` funcionamiento en batería. La autonomía se publica en segundos durante la descarga. Antes de recibir datos válidos, el servidor devuelve `DATA-STALE`. Al perder BLE, pasar 20 segundos sin muestras completas o recibir lecturas incoherentes, conserva el último `OL` u `OB`, retira las mediciones y marca `driver.state` como `stale`. Una pérdida prolongada impide detectar el agotamiento real.
+
+**El aviso de batería baja está desactivado por defecto** mediante `enable_low_battery: false`. Si lo habilitas, se anuncia `LB` cuando la carga o la autonomía alcanzan su umbral en batería durante el periodo de confirmación. Ajusta los tres valores en ESPHome o Home Assistant. Los valores guardados prevalecen sobre los iniciales.
+
+El servidor implementa un subconjunto de NUT sin modo primario, apagado forzado ni escritura de ajustes por NUT. Revisa las políticas de cada cliente, especialmente `DEADTIME`, `HOSTSYNC` y `MINSUPPLIES`. Un cliente puede apagar el sistema por pérdida de comunicaciones aunque el ESP32 no anuncie `LB`.

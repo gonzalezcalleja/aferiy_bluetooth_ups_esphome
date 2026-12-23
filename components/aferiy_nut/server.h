@@ -71,7 +71,13 @@ struct Telemetry {
   }
 };
 
-struct User { uint32_t ip; string name, password; };
+struct User {
+  uint32_t ip;
+  string name, password;
+  uint64_t last_read{0};
+  uint32_t denied{0};
+  bool seen{false};
+};
 struct Peer {
   int fd{-1};
   uint32_t ip{}, activity{};
@@ -93,6 +99,16 @@ class Server {
     for (const auto &p : peers_)
       if (p.logged && !p.closing && p.name == username) return true;
     return false;
+  }
+  float read_age(const char *username) const {
+    for (const auto &u : users_)
+      if (u.name == username && u.seen) return (elapsed_ - u.last_read) / 1000ULL;
+    return NAN;
+  }
+  bool active(const char *username) const { return read_age(username) < 150; }
+  uint32_t denied_logins(const char *username) const {
+    for (const auto &u : users_) if (u.name == username) return u.denied;
+    return 0;
   }
   unsigned sessions() const {
     unsigned n = 0;
@@ -128,6 +144,9 @@ class Server {
   }
   int listener() const { return listener_; }
   void tick(uint32_t now) {
+    // Acumular deltas para que el desbordamiento de millis() no reactive clientes.
+    elapsed_ += uint32_t(now - previous_);
+    previous_ = now;
     telemetry.fresh(now);
     for (auto &p : peers_) if (p.fd >= 0) pump(p, now);
     if (listener_ < 0) return;
@@ -158,6 +177,8 @@ class Server {
   }
 
  private:
+  uint64_t elapsed_{0};
+  uint32_t previous_{0};
   int listener_{-1};
   std::array<Peer, 8> peers_{};
   std::vector<User> users_;
@@ -183,6 +204,21 @@ class Server {
       p.rx.erase(0, end + 1);
       if (!line.empty() && line.back() == '\r') line.pop_back();
       p.tx = reply(p, line);
+      // Las lecturas anónimas y los rechazos se atribuyen a la IP autorizada.
+      const bool read_ok = p.tx.rfind("VAR aferiy ", 0) == 0 ||
+                           p.tx.rfind("BEGIN LIST VAR aferiy", 0) == 0;
+      const bool denied = line == "LOGIN aferiy" && p.closing;
+      if (read_ok || denied) {
+        for (auto &u : users_) {
+          if (u.ip != p.ip || (p.logged && u.name != p.name)) continue;
+          if (read_ok) {
+            u.last_read = elapsed_;
+            u.seen = true;
+          }
+          if (denied) ++u.denied;
+          break;
+        }
+      }
     }
     int n = ::send(p.fd, p.tx.data(), p.tx.size(), 0);
     if (n < 0 && retry()) return;

@@ -1,0 +1,183 @@
+# Ejemplo para un ESP32 con Bluetooth LE y Wi-Fi.
+esphome:
+  name: aferiy-ups
+  min_version: 2026.12.2
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+api:
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/ulope/esphome-p180
+      ref: 2950cc7b33b149a21e6e97f937ac03e5bd9950d5
+    components: [p180]
+    refresh: never
+  - source:
+      type: local
+      path: components
+    components: [aferiy_nut]
+
+esp32_ble_tracker:
+
+ble_client:
+  - id: battery_ble
+    mac_address: !secret battery_mac
+    auto_connect: true
+
+p180:
+  id: station
+  ble_client_id: battery_ble
+  polling_interval: 5s
+  settings_interval: 60s
+
+aferiy_nut:
+  id: nut_server
+  enable_low_battery: false
+  clients:
+    - ip: !secret nut_client_ip
+      username: monitor
+      password: !secret nut_client_password
+  battery_percent: charge_pct
+  remaining_time: runtime_min
+  charging_power: charge_w
+  output_power: load_w
+  ac_in_voltage: input_v
+  ac_in_frequency: input_hz
+  ac_out_voltage: output_v
+  ac_out_frequency: output_hz
+  connected: ble_connected
+  grid_power: mains
+  ac_output: ac_enabled
+
+sensor:
+  - platform: p180
+    p180_id: station
+    battery_percent:
+      id: charge_pct
+      name: "Batería"
+    remaining_time:
+      id: runtime_min
+      name: "Autonomía"
+    charging_power:
+      id: charge_w
+      name: "Potencia de carga"
+    output_power:
+      id: load_w
+      name: "Potencia de salida"
+    ac_in_voltage:
+      id: input_v
+      name: "Tensión de entrada"
+    ac_in_frequency:
+      id: input_hz
+      name: "Frecuencia de entrada"
+    ac_out_voltage:
+      id: output_v
+      name: "Tensión de salida"
+    ac_out_frequency:
+      id: output_hz
+      name: "Frecuencia de salida"
+  - platform: template
+    name: "NUT Sesiones autenticadas"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: return id(nut_server).sessions();
+
+binary_sensor:
+  - platform: p180
+    p180_id: station
+    connected:
+      id: ble_connected
+      name: "Conexión BLE"
+    grid_power:
+      id: mains
+      name: "Red eléctrica"
+    ac_output:
+      id: ac_enabled
+      name: "Salida AC"
+  - platform: template
+    name: "NUT Telemetría no válida"
+    entity_category: diagnostic
+    device_class: problem
+    lambda: return !id(nut_server).telemetry.valid;
+  - platform: template
+    name: "NUT Umbral crítico confirmado"
+    entity_category: diagnostic
+    lambda: return id(nut_server).telemetry.confirmed();
+  - platform: template
+    name: "NUT Cliente monitor"
+    entity_category: diagnostic
+    device_class: connectivity
+    lambda: return id(nut_server).connected_user("monitor");
+  - platform: template
+    name: "NUT Aviso LB habilitado"
+    entity_category: diagnostic
+    lambda: return id(nut_server).telemetry.enable_lb;
+  - platform: template
+    name: "NUT Aviso LB activo"
+    entity_category: diagnostic
+    lambda: return id(nut_server).telemetry.enable_lb && id(nut_server).telemetry.confirmed();
+
+# Valores ilustrativos. Adáptalos a la autonomía y a los tiempos de parada.
+number:
+  - platform: template
+    id: low_percent
+    name: "Carga crítica"
+    entity_category: config
+    unit_of_measurement: "%"
+    mode: box
+    min_value: 1
+    max_value: 50
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 15
+  - platform: template
+    id: low_minutes
+    name: "Autonomía crítica"
+    entity_category: config
+    unit_of_measurement: "min"
+    mode: box
+    min_value: 1
+    max_value: 60
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 10
+  - platform: template
+    id: confirmation_seconds
+    name: "Confirmación de batería crítica"
+    entity_category: config
+    unit_of_measurement: "s"
+    mode: box
+    min_value: 5
+    max_value: 180
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 30
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          id(nut_server).telemetry.limits(id(low_percent).state, id(low_minutes).state, id(confirmation_seconds).state);

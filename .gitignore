@@ -1,0 +1,10 @@
+# Solo se distribuyen fuentes del componente y el ejemplo.
+*
+!/.gitignore
+!/README.md
+!/aferiy.yaml
+!/components/
+!/components/aferiy_nut/
+!/components/aferiy_nut/__init__.py
+!/components/aferiy_nut/aferiy_nut.h
+!/components/aferiy_nut/server.h

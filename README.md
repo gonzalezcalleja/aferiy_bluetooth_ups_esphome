@@ -11,17 +11,33 @@ flowchart LR
 
 Las flechas representan comunicaciones. Para mantener la monitorización durante un corte, alimenta también el ESP32 y los equipos de red desde el SAI.
 
+## Origen del componente BLE
+
+El [fork integrado en este repositorio](esphome-p180/) parte de [ulope/esphome-p180](https://github.com/ulope/esphome-p180/tree/2950cc7b33b149a21e6e97f937ac03e5bd9950d5), de **Ulrich Petri (ulope) y colaboradores**. El soporte inicial para la P180 procede de [enelson493/esphome-p180](https://github.com/enelson493/esphome-p180). La [importación original](https://github.com/gonzalezcalleja/aferiy_bluetooth_ups_esphome/commit/6f80317099762de52c35573cef15de481ef79df1) permite comparar el código antes y después de la adaptación.
+
+Sobre la lectura BLE original añadimos diagnósticos de conexión, detección de datos obsoletos y controles confirmados para el límite de carga AC, la carga silenciosa y el modo ECO. El [servidor NUT](components/aferiy_nut/) funciona por separado y ofrece telemetría a los clientes `upsmon`. Consulta los [cambios por archivo y las protecciones](esphome-p180/README.md#qué-añade-este-fork).
+
 ## Preparación
 
-Necesitas Python 3, Git y ESPHome 2026.12.2. El ejemplo usa un ESP32 con BLE y Wi-Fi, ESP-IDF y la placa `esp32dev`. Adapta la placa y revisa los pines antes de instalar.
+Usa ESPHome 2026.12.2. El ejemplo utiliza un ESP32 con BLE y Wi-Fi, ESP-IDF y la placa `esp32dev`. Adapta la placa y revisa los pines antes de instalar.
+
+Descarga el [ZIP de la rama principal](https://github.com/gonzalezcalleja/aferiy_bluetooth_ups_esphome/archive/refs/heads/main.zip) y descomprímelo o clona el repositorio.
 
 ```sh
 git clone https://github.com/gonzalezcalleja/aferiy_bluetooth_ups_esphome.git
 cd aferiy_bluetooth_ups_esphome
-python3 prepare.py
 ```
 
-El script descarga [esphome-p180 de ulope](https://github.com/ulope/esphome-p180/tree/2950cc7b33b149a21e6e97f937ac03e5bd9950d5) en una revisión fija, aplica [el parche BLE](p180.patch) e incorpora las [extensiones](extensions/). Si ya existe una versión diferente de `components/p180`, guarda esa carpeta fuera del proyecto y vuelve a ejecutar el script. Repite la preparación al actualizar el repositorio.
+El proyecto incluye los dos componentes locales. Si vienes de la versión con parche, actualiza el YAML y conserva esta estructura. Ya no hace falta ejecutar `prepare.py` ni descargar el componente por separado.
+
+```text
+aferiy.yaml
+components/
+└── aferiy_nut/
+esphome-p180/
+└── components/
+    └── p180/
+```
 
 Crea un archivo privado `secrets.yaml` junto a [aferiy.yaml](aferiy.yaml). Sustituye todos los marcadores. Usa la MAC BLE de la estación y la IPv4 de origen del cliente NUT.
 
@@ -37,7 +53,7 @@ nut_client_password: "<contraseña NUT>"
 
 Genera la clave de la API con `openssl rand -base64 32`. Para OTA y NUT genera dos contraseñas distintas ejecutando `openssl rand -hex 24` dos veces.
 
-- **ESPHome Builder**. Copia `aferiy.yaml` y la carpeta `components/` ya preparada al directorio de configuraciones. Añade las claves a los secretos existentes. Valida e instala por USB la primera vez.
+- **ESPHome Builder**. Copia `aferiy.yaml`, `components/aferiy_nut/` y `esphome-p180/components/p180/` al directorio de configuraciones respetando las rutas anteriores. Añade las claves a los secretos existentes. Valida e instala por USB la primera vez.
 - **CLI**. Ejecuta `esphome config aferiy.yaml`, después `esphome compile aferiy.yaml` y finalmente `esphome upload aferiy.yaml`.
 
 ### Ethernet, temperaturas y LED opcionales

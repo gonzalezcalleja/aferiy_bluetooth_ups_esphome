@@ -32,7 +32,11 @@ external_components:
   - source:
       type: local
       path: components
-    components: [p180, aferiy_nut]
+    components: [aferiy_nut]
+  - source:
+      type: local
+      path: esphome-p180/components
+    components: [p180]
 
 esp32_ble_tracker:
 

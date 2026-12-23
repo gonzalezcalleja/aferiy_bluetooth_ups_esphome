@@ -4,7 +4,7 @@
 # ESPHome log - no recompile needed per register. See the "Discovery workflow"
 # section of REGISTERS.md for the experiment matrix.
 #
-# This config is read-only. The component never issues Modbus writes.
+# This config is read-only. It does not expose the confirmed controls in ../aferiy.yaml.
 #
 # The ESP32 is its own device here; the battery is registered as a sub-device so
 # its entities group under "AFERIY P180" in Home Assistant rather than taking
@@ -77,11 +77,9 @@ logger:
 
 external_components:
   - source:
-      type: git
-      url: https://github.com/ulope/esphome-p180
-      ref: main
+      type: local
+      path: components
     components: [p180]
-    refresh: 0s
 
 ble_client:
   - mac_address: "AA:BB:CC:DD:EE:FF"   # your P180's BLE MAC
@@ -376,7 +374,7 @@ sensor:
       # so plausibly a per-cell or per-module array.
       #
       # WARNING: holding 68 is the register that permanently bricks the station
-      # when written 0. Reading it is fine; this component never writes.
+      # when written 0. Reading it is fine; this example never writes.
       - register: 68
         source: holding
         name: "Holding 68 (per-module array?)"

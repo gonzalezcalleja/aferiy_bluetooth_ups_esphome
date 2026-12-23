@@ -30,7 +30,7 @@ void P180Component::dump_config() {
   ESP_LOGCONFIG(TAG, "  Register-bound sensors: %u", static_cast<unsigned>(this->register_sensors_.size()));
   ESP_LOGCONFIG(TAG, "  Register-bound binary sensors: %u",
                 static_cast<unsigned>(this->register_bit_sensors_.size()));
-  ESP_LOGCONFIG(TAG, "  Read-only: this component never issues Modbus writes (0x06)");
+  ESP_LOGCONFIG(TAG, "  H27 y modos protegidos de R75 con confirmación");
 }
 
 const char *P180Component::source_name_(RegSource source) {
@@ -41,8 +41,21 @@ bool P180Component::ready_() {
   return this->parent_->state() == espbt::ClientState::ESTABLISHED && this->service_ready_;
 }
 
+void P180Component::invalidate_live_() {
+  // Una pérdida de datos no implica pérdida de suministro.
+  if (grid_power_binary_sensor_) grid_power_binary_sensor_->invalidate_state();
+  for (auto &entry : register_bit_sensors_)
+    if (entry.source == REG_SOURCE_INPUT) entry.sensor->invalidate_state();
+  for (auto &entry : register_sensors_)
+    if (entry.source == REG_SOURCE_INPUT) entry.sensor->publish_state(NAN);
+  for (auto &entry : register_text_sensors_)
+    if (entry.source == REG_SOURCE_INPUT) entry.sensor->publish_state("Sin datos");
+}
+
 void P180Component::loop() {
+  if (health.expire(millis())) invalidate_live_();
   if (!this->ready_()) {
+    modes_.lost(); limit_.lost();
     return;
   }
   const uint32_t now = millis();
@@ -50,9 +63,54 @@ void P180Component::loop() {
   // Drop a partially assembled frame that never completed, so it can't corrupt
   // the next one.
   if (!this->rx_buf_.empty() && now - this->last_rx_ > P180_FRAME_TIMEOUT_MS) {
+    ++health.incomplete;
     ESP_LOGW(TAG, "Discarding %u-byte partial frame (no continuation within %ums)",
              static_cast<unsigned>(this->rx_buf_.size()), static_cast<unsigned>(P180_FRAME_TIMEOUT_MS));
     this->rx_buf_.clear();
+  }
+
+  if (modes_.active()) {
+    if (!health.fresh || now - health.last > 6500 || !write_handle_ || health.missed) {
+      modes_.lost();
+    } else {
+      const auto action = modes_.next(now, rx_buf_.empty() && now - last_request_ >= 500u && now - last_rx_ >= 250u);
+      if (action == RackModes::POLL) {
+        last_poll_ = now;
+        send_read_request_(P180_FUNC_READ_INPUT, 0, P180_INPUT_REG_COUNT);
+        return;
+      }
+      if (action == RackModes::SEND) {
+        uint8_t cmd[9]{};
+        last_request_ = now;
+        if (!modes_.encode(cmd, now, crc16_modbus_) ||
+            esp_ble_gattc_write_char(parent_->get_gattc_if(), conn_id_, write_handle_, sizeof(cmd), cmd,
+                                     ESP_GATT_WRITE_TYPE_NO_RSP, ESP_GATT_AUTH_REQ_NONE) != ESP_OK)
+          modes_.failed();
+        return;
+      }
+      if (modes_.busy()) return;
+    }
+  }
+
+  // Solo opera con telemetría vigente y sin una trama pendiente de ensamblar.
+  if (!health.fresh || now - health.last > 10000u || !this->write_handle_) {
+    modes_.lost(); limit_.lost();
+  } else {
+    const auto action = limit_.next(now, rx_buf_.empty() && now - last_request_ >= 500u && now - last_rx_ >= 250u);
+    if (action == H27Limit::READ) {
+      last_settings_poll_ = now;
+      send_read_request_(P180_FUNC_READ_HOLDING, 0, P180_HOLDING_REG_COUNT);
+      return;
+    }
+    if (action == H27Limit::WRITE) {
+      uint8_t cmd[9]{};
+      last_request_ = now;
+      if (!limit_.encode(cmd, crc16_modbus_) ||
+          esp_ble_gattc_write_char(parent_->get_gattc_if(), conn_id_, write_handle_, sizeof(cmd), cmd,
+                                   ESP_GATT_WRITE_TYPE_NO_RSP, ESP_GATT_AUTH_REQ_NONE) != ESP_OK)
+        limit_.failed();
+      return;
+    }
   }
 
   // One request at a time - the station answers serially.
@@ -143,6 +201,10 @@ void P180Component::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
     }
 
     case ESP_GATTC_DISCONNECT_EVT: {
+      if (!rx_buf_.empty()) ++health.incomplete;
+      if (health.fresh) invalidate_live_();
+      health.disconnect();
+      modes_.lost(); limit_.lost();
       this->service_ready_ = false;
       this->write_handle_ = 0;
       this->notify_handle_ = 0;
@@ -177,6 +239,7 @@ void P180Component::send_read_request_(uint8_t func, uint16_t start, uint16_t co
   cmd[7] = crc & 0xFF;
 
   this->last_request_ = millis();
+  if (func == P180_FUNC_READ_INPUT) health.poll(last_request_);
   esp_ble_gattc_write_char(this->parent_->get_gattc_if(), this->conn_id_, this->write_handle_, sizeof(cmd), cmd,
                             ESP_GATT_WRITE_TYPE_NO_RSP, ESP_GATT_AUTH_REQ_NONE);
 }
@@ -202,6 +265,7 @@ void P180Component::on_notify_(const uint8_t *data, uint16_t len) {
   }
   const uint32_t now = millis();
   if (!this->rx_buf_.empty() && now - this->last_rx_ > P180_FRAME_TIMEOUT_MS) {
+    ++health.incomplete;
     this->rx_buf_.clear();
   }
   this->last_rx_ = now;
@@ -284,11 +348,19 @@ void P180Component::handle_frame_(const uint8_t *frame, uint16_t len, uint8_t fu
   const uint16_t crc_calc = crc16_modbus_(frame, len - P180_CRC_LEN);
   const uint16_t crc_recv = (static_cast<uint16_t>(frame[len - 2]) << 8) | frame[len - 1];
   if (crc_calc != crc_recv) {
+    ++health.crc_errors;
     ESP_LOGW(TAG, "CRC mismatch on %u-byte frame (calc=%04X recv=%04X), discarding", static_cast<unsigned>(len),
              static_cast<unsigned>(crc_calc), static_cast<unsigned>(crc_recv));
     return;
   }
 
+  // Las dos consultas empiezan en cero. No desplazar registros ni renovar
+  // el estado ante respuestas parciales con CRC correcto.
+  if (frame[2] || frame[3] || count != (func == P180_FUNC_READ_INPUT ? P180_INPUT_REG_COUNT : P180_HOLDING_REG_COUNT)) {
+    ++health.incomplete;
+    return;
+  }
+  if (func == P180_FUNC_READ_INPUT) health.valid(millis());
   const RegSource source = (func == P180_FUNC_READ_INPUT) ? REG_SOURCE_INPUT : REG_SOURCE_HOLDING;
 
   // A reply whose register count differs from the last one invalidates the diff
@@ -306,6 +378,8 @@ void P180Component::handle_frame_(const uint8_t *frame, uint16_t len, uint8_t fu
   }
 
   this->store_and_diff_(source, frame, count);
+  if (source == REG_SOURCE_INPUT) modes_.receive(regs_[source], millis());
+  if (source == REG_SOURCE_HOLDING) limit_.receive(regs_[source][27], millis());
 
   if (this->debug_dump_ || this->dump_pending_[source]) {
     this->dump_pending_[source] = false;
